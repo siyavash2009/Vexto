@@ -1,0 +1,97 @@
+name: Build VEXORA Installer Builder (Windows, Python 3.8)
+
+# Upload VEXORA-Installer-Builder-Win7-Py38.zip (or any .zip that contains the project) to the
+# repository root and push. The workflow extracts it, runs the tests and builds the Windows exe.
+on:
+  push:
+    paths:
+      - "*.zip"
+      - ".github/workflows/build.yml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.8 (last version that runs on Windows 7)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+          architecture: x64
+
+      - name: Extract the uploaded zip
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path . -Filter *.zip -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $zip) { throw "No .zip file found in the repository root. Upload the project zip and push again." }
+          Write-Host "Using $($zip.Name)"
+          if (Test-Path extracted) { Remove-Item extracted -Recurse -Force }
+          Expand-Archive -Path $zip.FullName -DestinationPath extracted -Force
+          $main = Get-ChildItem -Path extracted -Filter main.py -Recurse -File |
+                  Where-Object { Test-Path (Join-Path $_.DirectoryName "requirements.txt") } |
+                  Select-Object -First 1
+          if (-not $main) { throw "main.py + requirements.txt not found inside $($zip.Name)" }
+          Write-Host "Project root: $($main.DirectoryName)"
+          "PROJECT_DIR=$($main.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install dependencies
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          python --version
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Check that Qt loads
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          python -c "import shiboken2; from PySide2.QtWidgets import QApplication; print('PySide2 OK')"
+
+      - name: Run tests
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: python -m pytest tests -q
+
+      - name: Build VEXORA-Installer-Builder.exe
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: python build_scripts/build_builder.py
+
+      - name: Check the build output
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          $exe = "dist/VEXORA-Installer-Builder/VEXORA-Installer-Builder.exe"
+          if (-not (Test-Path $exe)) { throw "Build did not produce $exe" }
+          Get-Item $exe | Format-List Name, Length
+
+      - name: Zip the result
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          Compress-Archive -Path "dist/VEXORA-Installer-Builder" -DestinationPath "$env:GITHUB_WORKSPACE/VEXORA-Installer-Builder-Windows.zip" -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VEXORA-Installer-Builder-Windows
+          path: VEXORA-Installer-Builder-Windows.zip
+          if-no-files-found: error
+
+      - name: Attach to GitHub release (only for v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: VEXORA-Installer-Builder-Windows.zip
+          
